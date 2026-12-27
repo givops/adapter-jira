@@ -303,7 +303,7 @@ public final class JiraReportAdapter implements TestReportProviderAdapter, Ticke
                     if (token != null) body.put("nextPageToken", token);
                     JsonNode root = request("/changelog/bulkfetch", body);
                     JsonNode changes = JiraPayload.array(root, "issueChangeLogs", HISTORY_BATCH);
-                    gate.acceptedObjects(changes.size());
+                    int accepted = changes.size();
                     for (JsonNode change : changes) {
                         String issueId = JiraReportPayload.identifier(change, "issueId");
                         if (!requested.contains(issueId)) throw invalidResponse();
@@ -314,7 +314,7 @@ public final class JiraReportAdapter implements TestReportProviderAdapter, Ticke
                             continue;
                         }
                         JsonNode histories = JiraPayload.array(change, "changeHistories", HISTORY_BATCH);
-                        gate.acceptedObjects(histories.size());
+                        accepted += histories.size();
                         for (JsonNode history : histories) {
                             String historyId = JiraReportPayload.identifier(history, "id");
                             JsonNode previous = seenHistories.putIfAbsent(issueId + ":" + historyId, history);
@@ -329,7 +329,7 @@ public final class JiraReportAdapter implements TestReportProviderAdapter, Ticke
                                 continue;
                             }
                             JsonNode items = JiraPayload.array(history, "items", 1000);
-                            gate.acceptedObjects(items.size());
+                            accepted += items.size();
                             int index = 0;
                             for (JsonNode item : items) {
                                 JiraPayload.requireObject(item);
@@ -349,6 +349,9 @@ public final class JiraReportAdapter implements TestReportProviderAdapter, Ticke
                             }
                         }
                     }
+                    // One report per bounded page: the host revalidates access on every call, and a page holds
+                    // up to a thousand histories.
+                    gate.acceptedObjects(accepted);
                     String next = JiraPayload.text(root, "nextPageToken", false);
                     if (next == null) { complete = true; break; }
                     if (changes.isEmpty() || !validToken(next) || !tokens.add(next)) throw invalidResponse();

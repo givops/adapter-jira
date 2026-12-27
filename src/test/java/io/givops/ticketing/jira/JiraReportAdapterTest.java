@@ -268,6 +268,41 @@ class JiraReportAdapterTest {
     }
 
     @Test
+    void bulkHistoryReportsItsObjectsOncePerPageWithAnUnchangedTotal() {
+        // The host revalidates access on every report, so the number of calls must not grow with the history.
+        String first = "{\"issueChangeLogs\":[{\"issueId\":\"201\",\"changeHistories\":[" + event("301", "10", "20") + ","
+                + event("302", "20", "30") + "]},{\"issueId\":\"202\",\"changeHistories\":[" + event("303", "10", "20")
+                + "]}],\"nextPageToken\":\"more\"}";
+        var fixture = new Fixture(new Reply(page(issue("201", null, null, null) + "," + issue("202", null, null, null), null)),
+                new Reply(first), new Reply(history("202", event("304", "20", "30"), null)));
+        var adapter = fixture.adapter(limits(100, 5000, 2000));
+        var accepted = new ArrayList<Integer>();
+        var gate = new Gate() {
+            @Override public void acceptedObjects(int count) { accepted.add(count); }
+        };
+        var reports = adapter.reports(input(STANDARD), adapter.captureAccess(SOURCE), gate).reports();
+        assertThat(reports).allSatisfy(report -> assertThat(report.history().events()).hasSize(2));
+        // Two issues, then 2 issue logs + 3 histories + 3 items, then 1 issue log + 1 history + 1 item.
+        assertThat(accepted).containsExactly(2, 8, 3);
+    }
+
+    @Test
+    void bulkHistoryStillStopsWhenTheHostRejectsItsObjectTotal() {
+        var fixture = new Fixture(new Reply(page(issue("201", null, null, null), null)),
+                new Reply(history("201", event("301", "10", "20"), "more")));
+        var adapter = fixture.adapter(limits(100, 5000, 2000));
+        var gate = new Gate() {
+            int total;
+            @Override public void acceptedObjects(int count) {
+                total += count;
+                if (total > 3) throw new TicketException(Code.LIMIT_EXCEEDED, "fixture budget");
+            }
+        };
+        assertCode(() -> adapter.reports(input(STANDARD), adapter.captureAccess(SOURCE), gate), Code.LIMIT_EXCEEDED);
+        assertThat(fixture.requests).hasSize(2);
+    }
+
+    @Test
     void redactedHistoryIsIncompleteAndAuthorizationErrorsArePropagated() {
         var fixture = new Fixture(new Reply(page(issue("201", null, null, null), null)),
                 new Reply(history("201", event("301", "10", null), null)));
@@ -443,7 +478,7 @@ class JiraReportAdapterTest {
         }
     }
 
-    private static final class Gate implements TicketRequestGate {
+    private static class Gate implements TicketRequestGate {
         @Override public Duration beforeRequest() { return Duration.ofSeconds(10); }
         @Override public void receivedBytes(long count) { }
         @Override public void acceptedObjects(int count) { }
