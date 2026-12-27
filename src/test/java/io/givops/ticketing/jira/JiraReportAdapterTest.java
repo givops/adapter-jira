@@ -223,6 +223,51 @@ class JiraReportAdapterTest {
     }
 
     @Test
+    void bulkHistoryTimestampsAcceptEpochMillisecondsForReportsAndOrdinaryIssues() {
+        String history = history("201", eventAt("301", "1782226849032") + "," + eventAt("302", "1782226849031"), null);
+        var reports = new Fixture(new Reply(page(issue("201", null, null, null), null)), new Reply(history));
+        var adapter = reports.adapter(limits(100, 5000, 2000));
+        var report = adapter.reports(input(STANDARD), adapter.captureAccess(SOURCE), new Gate()).reports().getFirst();
+        assertThat(report.history().coverage()).isEqualTo(HistoryCoverage.COMPLETE);
+        assertThat(report.history().events()).extracting(event -> event.at())
+                .containsExactly(Instant.parse("2026-06-23T15:00:49.031Z"), Instant.parse("2026-06-23T15:00:49.032Z"));
+
+        String versions = "{\"startAt\":0,\"maxResults\":100,\"total\":2,\"isLast\":true,\"values\":["
+                + version("501", "1.0") + "," + version("502", "2.0") + "]}";
+        var ordinary = new Fixture(new Reply(versions), new Reply(page(issue("201", null, null, null), null)), new Reply(history));
+        var other = ordinary.adapter(limits(100, 5000, 2000));
+        var issue = other.ordinaryVersions(input(STANDARD), other.captureAccess(SOURCE), new Gate()).issues().getFirst();
+        assertThat(issue.history().coverage()).isEqualTo(HistoryCoverage.COMPLETE);
+        assertThat(issue.history().events()).extracting(event -> event.at())
+                .containsExactly(Instant.parse("2026-06-23T15:00:49.031Z"), Instant.parse("2026-06-23T15:00:49.032Z"));
+    }
+
+    @Test
+    void numericHistoryTimestampsKeepSecondsAndRejectValuesOutsideBothEpochRanges() {
+        var accepted = Map.of(
+                "0", Instant.EPOCH,
+                "1782226849", Instant.parse("2026-06-23T15:00:49Z"),
+                "9999999999", Instant.parse("2286-11-20T17:46:39Z"),
+                "10000000000", Instant.parse("1970-04-26T17:46:40Z"),
+                "915148800000", Instant.parse("1999-01-01T00:00:00Z"),
+                "9999999999999", Instant.parse("2286-11-20T17:46:39.999Z"));
+        accepted.forEach((created, expected) -> {
+            var fixture = new Fixture(new Reply(page(issue("201", null, null, null), null)),
+                    new Reply(history("201", eventAt("301", created), null)));
+            var adapter = fixture.adapter(limits(100, 5000, 2000));
+            assertThat(adapter.reports(input(STANDARD), adapter.captureAccess(SOURCE), new Gate()).reports().getFirst()
+                    .history().events()).singleElement().satisfies(event -> assertThat(event.at()).isEqualTo(expected));
+        });
+        for (String created : new String[]{"10000000000000", "1782226849032000", "99999999999999999999999", "-1", "-1782226849032",
+                "1782226849.5", "true", "\"1782226849032\""}) {
+            var fixture = new Fixture(new Reply(page(issue("201", null, null, null), null)),
+                    new Reply(history("201", eventAt("301", created), null)));
+            var adapter = fixture.adapter(limits(100, 5000, 2000));
+            assertCode(() -> adapter.reports(input(STANDARD), adapter.captureAccess(SOURCE), new Gate()), Code.INVALID_RESPONSE);
+        }
+    }
+
+    @Test
     void redactedHistoryIsIncompleteAndAuthorizationErrorsArePropagated() {
         var fixture = new Fixture(new Reply(page(issue("201", null, null, null), null)),
                 new Reply(history("201", event("301", "10", null), null)));
@@ -334,6 +379,10 @@ class JiraReportAdapterTest {
     private static String history(String issue, String events, String next) {
         return "{\"issueChangeLogs\":[{\"issueId\":\"" + issue + "\",\"changeHistories\":[" + events + "]}]"
                 + (next == null ? "" : ",\"nextPageToken\":" + JSON.writeValueAsString(next)) + "}";
+    }
+
+    private static String eventAt(String id, String created) {
+        return event(id, "10", "20").replace("\"2026-11-01T12:00:00Z\"", created);
     }
 
     private static String event(String id, String from, String to) {
