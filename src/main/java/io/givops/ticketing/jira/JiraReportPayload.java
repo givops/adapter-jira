@@ -20,6 +20,7 @@ import tools.jackson.databind.JsonNode;
 /** Converts requested Jira fields without guessing across absent, null and incompatible values. */
 final class JiraReportPayload {
     private static final int MAX_TEXT = 32768;
+    private static final int EPOCH_SECOND_DIGITS = 10;
 
     private JiraReportPayload() {}
 
@@ -116,8 +117,12 @@ final class JiraReportPayload {
         if (!required && (raw == null || raw.isNull())) return null;
         try {
             if (raw != null && raw.isIntegralNumber()) {
-                if (!raw.toString().matches("[0-9]{1,12}")) throw invalidResponse();
-                return Instant.ofEpochSecond(raw.longValue());
+                // Bulk changelogs report epoch milliseconds. Values of up to ten digits are still read as
+                // seconds: they already reach the year 2286, so a longer number is milliseconds.
+                String epoch = raw.toString();
+                if (!epoch.matches("[0-9]{1,13}")) throw invalidResponse();
+                return epoch.length() <= EPOCH_SECOND_DIGITS ? Instant.ofEpochSecond(raw.longValue())
+                        : Instant.ofEpochMilli(raw.longValue());
             }
             String timestamp = text(value, field, true).replaceFirst("([+-][0-9]{2})([0-9]{2})$", "$1:$2");
             return OffsetDateTime.parse(timestamp).toInstant();
